@@ -1,0 +1,19 @@
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shiftbridge-postgres
+  labels:
+    app: shiftbridge-postgres
+    app.kubernetes.io/name: shiftbridge-postgres
+    app.kubernetes.io/component: database
+    app.kubernetes.io/part-of: shiftbridge
+spec:
+  type: ClusterIP
+  selector:
+    app: shiftbridge-postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
+      protocol: TCP

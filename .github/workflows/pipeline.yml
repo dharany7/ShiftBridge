@@ -1,0 +1,256 @@
+---
+name: ShiftBridge CI/CD Pipeline
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      skip_deploy:
+        description: Skip OpenShift deployment stage
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  QUAY_REGISTRY: quay.io
+  QUAY_NAMESPACE: ${{ vars.QUAY_USER || 'dharany7' }}
+  API_IMAGE_NAME: shiftbridge-api
+  NGINX_IMAGE_NAME: shiftbridge-nginx
+
+jobs:
+  lint:
+    name: Lint & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: api/requirements.txt
+
+      - name: Install lint and test dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install yamllint
+          if [ -f api/requirements.txt ]; then
+            python3 -m pip install -r api/requirements.txt
+          fi
+
+      - name: Lint api/Containerfile with Hadolint
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: api/Containerfile
+          config: .hadolint.yaml
+
+      - name: Lint nginx/Containerfile with Hadolint
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: nginx/Containerfile
+          config: .hadolint.yaml
+
+      - name: Lint Kubernetes manifests and workflow YAML with yamllint
+        run: |
+          yamllint -c .yamllint.yml manifests/ .github/workflows/pipeline.yml .hadolint.yaml .yamllint.yml
+
+      - name: Run Python syntax check and API unit tests
+        run: |
+          python3 -m py_compile api/app/*.py api/tests/*.py
+          PYTHONPATH=api python3 -m unittest discover -s api/tests -v
+
+  build-and-scan:
+    name: Build, Trivy Scan & Quay Push
+    needs: lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Allow rootless Buildah user namespaces on Ubuntu 24.04+
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
+
+      - name: Compute image tags
+        id: tags
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" != "pull_request" ] && [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+            echo "tags=${GITHUB_SHA} latest" >> "${GITHUB_OUTPUT}"
+          else
+            echo "tags=${GITHUB_SHA}" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Build shiftbridge-api image with Buildah
+        id: build-api
+        uses: redhat-actions/buildah-build@v3
+        with:
+          image: ${{ env.QUAY_REGISTRY }}/${{ env.QUAY_NAMESPACE }}/${{ env.API_IMAGE_NAME }}
+          tags: ${{ steps.tags.outputs.tags }}
+          context: api
+          containerfiles: api/Containerfile
+          oci: true
+
+      - name: Build shiftbridge-nginx image with Buildah
+        id: build-nginx
+        uses: redhat-actions/buildah-build@v3
+        with:
+          image: ${{ env.QUAY_REGISTRY }}/${{ env.QUAY_NAMESPACE }}/${{ env.NGINX_IMAGE_NAME }}
+          tags: ${{ steps.tags.outputs.tags }}
+          context: nginx
+          containerfiles: nginx/Containerfile
+          oci: true
+
+      - name: Export built images to OCI archives for Trivy scan
+        run: |
+          rm -f "${RUNNER_TEMP}/shiftbridge-api.tar" "${RUNNER_TEMP}/shiftbridge-nginx.tar"
+          buildah push "${{ steps.build-api.outputs.image }}:${GITHUB_SHA}" \
+            "oci-archive:${RUNNER_TEMP}/shiftbridge-api.tar"
+          buildah push "${{ steps.build-nginx.outputs.image }}:${GITHUB_SHA}" \
+            "oci-archive:${RUNNER_TEMP}/shiftbridge-nginx.tar"
+
+      - name: Scan shiftbridge-api image with Trivy (fail on HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: 'image'
+          input: '${{ runner.temp }}/shiftbridge-api.tar'
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: 'false'
+          severity: 'HIGH,CRITICAL'
+
+      - name: Scan shiftbridge-nginx image with Trivy (fail on HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: 'image'
+          input: '${{ runner.temp }}/shiftbridge-nginx.tar'
+          format: 'table'
+          exit-code: '1'
+          ignore-unfixed: 'false'
+          severity: 'HIGH,CRITICAL'
+
+      - name: Clean up temporary OCI archives
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/shiftbridge-api.tar" "${RUNNER_TEMP}/shiftbridge-nginx.tar"
+
+      - name: Log in and push scanned images to Quay.io
+        if: github.event_name != 'pull_request'
+        env:
+          QUAY_USERNAME: ${{ secrets.QUAY_USERNAME }}
+          QUAY_PASSWORD: ${{ secrets.QUAY_PASSWORD }}
+        run: |
+          if [ -z "${QUAY_USERNAME}" ] || [ -z "${QUAY_PASSWORD}" ]; then
+            echo "::error::Missing QUAY_USERNAME or QUAY_PASSWORD repository secrets."
+            exit 1
+          fi
+
+          API_IMG="${{ steps.build-api.outputs.image }}"
+          NGINX_IMG="${{ steps.build-nginx.outputs.image }}"
+
+          printf '%s' "${QUAY_PASSWORD}" | buildah login -u "${QUAY_USERNAME}" --password-stdin "${QUAY_REGISTRY}"
+          trap 'buildah logout "${QUAY_REGISTRY}" >/dev/null 2>&1 || true' EXIT
+
+          buildah push "${API_IMG}:${GITHUB_SHA}" "docker://${API_IMG}:${GITHUB_SHA}"
+          buildah push "${NGINX_IMG}:${GITHUB_SHA}" "docker://${NGINX_IMG}:${GITHUB_SHA}"
+
+          if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+            buildah push "${API_IMG}:latest" "docker://${API_IMG}:latest"
+            buildah push "${NGINX_IMG}:latest" "docker://${NGINX_IMG}:latest"
+          fi
+
+  deploy:
+    name: Deploy to OpenShift
+    needs: build-and-scan
+    if: >
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && inputs.skip_deploy != true)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install OpenShift CLI (oc)
+        uses: redhat-actions/openshift-tools-installer@v1
+        with:
+          oc: 'stable'
+
+      - name: Log in to OpenShift and select namespace
+        env:
+          OPENSHIFT_TOKEN: ${{ secrets.OPENSHIFT_TOKEN }}
+          OPENSHIFT_SERVER: ${{ secrets.OPENSHIFT_SERVER }}
+          OPENSHIFT_NAMESPACE: ${{ secrets.OPENSHIFT_NAMESPACE }}
+        run: |
+          if [ -z "${OPENSHIFT_TOKEN}" ] || [ -z "${OPENSHIFT_SERVER}" ] || [ -z "${OPENSHIFT_NAMESPACE}" ]; then
+            echo "::error::Missing OPENSHIFT_TOKEN, OPENSHIFT_SERVER, or OPENSHIFT_NAMESPACE repository secrets."
+            exit 1
+          fi
+
+          oc version --client
+          oc login --token="${OPENSHIFT_TOKEN}" --server="${OPENSHIFT_SERVER}"
+          oc project "${OPENSHIFT_NAMESPACE}"
+
+      - name: Verify shiftbridge-secrets exists in cluster
+        env:
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          REDIS_PASSWORD: ${{ secrets.REDIS_PASSWORD }}
+        run: |
+          # Never apply manifests/secret.example.yaml in CI.
+          if [ -n "${POSTGRES_PASSWORD}" ] && [ -n "${REDIS_PASSWORD}" ]; then
+            echo "Applying shiftbridge-secrets from GitHub Actions secrets..."
+            oc create secret generic shiftbridge-secrets \
+              --from-literal=postgres_password="${POSTGRES_PASSWORD}" \
+              --from-literal=redis_password="${REDIS_PASSWORD}" \
+              --dry-run=client -o yaml | oc apply -f -
+          elif [ -n "${POSTGRES_PASSWORD}" ] || [ -n "${REDIS_PASSWORD}" ]; then
+            echo "::error::Provide both POSTGRES_PASSWORD and REDIS_PASSWORD secrets, or neither if managed manually."
+            exit 1
+          elif oc get secret shiftbridge-secrets >/dev/null 2>&1; then
+            echo "Verified existing Secret shiftbridge-secrets in OpenShift namespace."
+          else
+            echo "::error::Secret 'shiftbridge-secrets' missing. Create via oc create secret."
+            exit 1
+          fi
+
+      - name: Apply production OpenShift manifests and roll out scanned images
+        run: |
+          # Apply production manifests explicitly (never apply manifests/secret.example.yaml).
+          oc apply -f manifests/configmap.yaml
+          oc apply -f manifests/pvc.yaml
+          oc apply -f manifests/service-postgres.yaml
+          oc apply -f manifests/service-redis.yaml
+          oc apply -f manifests/service-api.yaml
+          oc apply -f manifests/service-nginx.yaml
+          oc apply -f manifests/deployment-postgres.yaml
+          oc apply -f manifests/deployment-redis.yaml
+          oc apply -f manifests/deployment-api.yaml
+          oc apply -f manifests/deployment-nginx.yaml
+          oc apply -f manifests/route.yaml
+          oc apply -f manifests/hpa.yaml
+
+          API_IMG="${QUAY_REGISTRY}/${QUAY_NAMESPACE}/${API_IMAGE_NAME}:${GITHUB_SHA}"
+          NGINX_IMG="${QUAY_REGISTRY}/${QUAY_NAMESPACE}/${NGINX_IMAGE_NAME}:${GITHUB_SHA}"
+
+          oc set image deployment/shiftbridge-api "shiftbridge-api=${API_IMG}"
+          oc set image deployment/shiftbridge-nginx "shiftbridge-nginx=${NGINX_IMG}"
+
+          oc rollout status deployment/shiftbridge-postgres --timeout=180s
+          oc rollout status deployment/shiftbridge-redis --timeout=180s
+          oc rollout status deployment/shiftbridge-api --timeout=180s
+          oc rollout status deployment/shiftbridge-nginx --timeout=180s
+
+          echo "Deployed Route:"
+          oc get route shiftbridge
+          ROUTE_HOST="$(oc get route shiftbridge -o jsonpath='{.spec.host}')"
+          echo "ShiftBridge URL: https://${ROUTE_HOST}"

@@ -1,0 +1,24 @@
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: shiftbridge-api
+  labels:
+    app: shiftbridge-api
+    app.kubernetes.io/name: shiftbridge-api
+    app.kubernetes.io/component: autoscaling
+    app.kubernetes.io/part-of: shiftbridge
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: shiftbridge-api
+  minReplicas: 1
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70

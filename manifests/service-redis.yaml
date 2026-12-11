@@ -1,0 +1,19 @@
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shiftbridge-redis
+  labels:
+    app: shiftbridge-redis
+    app.kubernetes.io/name: shiftbridge-redis
+    app.kubernetes.io/component: cache
+    app.kubernetes.io/part-of: shiftbridge
+spec:
+  type: ClusterIP
+  selector:
+    app: shiftbridge-redis
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: 6379
+      protocol: TCP

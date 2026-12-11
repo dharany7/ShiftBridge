@@ -1,0 +1,7 @@
+---
+failure-threshold: warning
+
+trustedRegistries:
+  - registry.access.redhat.com
+  - quay.io
+  - docker.io

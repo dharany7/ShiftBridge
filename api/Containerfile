@@ -1,0 +1,41 @@
+# Stage 1: Build Python wheels on Red Hat UBI 9 Python 3.12 builder
+FROM registry.access.redhat.com/ubi9/python-312:9.9 AS builder
+
+WORKDIR /tmp/build
+COPY requirements.txt /tmp/build/requirements.txt
+RUN pip wheel --no-cache-dir --wheel-dir /tmp/wheels -r /tmp/build/requirements.txt
+
+# Stage 2: Minimal Red Hat UBI 9 runtime compatible with OpenShift restricted-v2 SCC
+FROM registry.access.redhat.com/ubi9/ubi-minimal:9.9
+
+# UBI 9 rolling streams continuously update RPM releases; pin the base image tag above
+# rather than individual RPM version strings that get superseded in Red Hat repos.
+# hadolint ignore=DL3041
+RUN microdnf install -y python3.12 python3.12-pip libpq && \
+    microdnf clean all && \
+    rm -rf /var/cache/yum /var/cache/dnf && \
+    python3.12 -m venv /opt/venv
+
+ENV PATH="/opt/venv/bin:$PATH" \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+COPY --from=builder /tmp/wheels /tmp/wheels
+COPY requirements.txt /tmp/requirements.txt
+RUN /opt/venv/bin/pip install --no-cache-dir --no-index --find-links=/tmp/wheels -r /tmp/requirements.txt && \
+    rm -rf /tmp/wheels /tmp/requirements.txt && \
+    chgrp -R 0 /opt/venv && \
+    chmod -R g=u,a+rX /opt/venv
+
+COPY --chown=1001:0 app/ /app/app/
+RUN chgrp -R 0 /app && \
+    chmod -R g=u,a+rX /app && \
+    chmod 1777 /tmp
+
+USER 1001
+
+EXPOSE 8000
+
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

@@ -1,0 +1,85 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shiftbridge-api
+  labels:
+    app: shiftbridge-api
+    app.kubernetes.io/name: shiftbridge-api
+    app.kubernetes.io/component: api
+    app.kubernetes.io/part-of: shiftbridge
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: shiftbridge-api
+  template:
+    metadata:
+      labels:
+        app: shiftbridge-api
+        app.kubernetes.io/name: shiftbridge-api
+        app.kubernetes.io/component: api
+        app.kubernetes.io/part-of: shiftbridge
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: shiftbridge-api
+          image: quay.io/dharany7/shiftbridge-api:latest
+          imagePullPolicy: Always
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: shiftbridge-config
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - name: secrets
+              mountPath: /run/secrets
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8000
+            initialDelaySeconds: 20
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 6
+      volumes:
+        - name: secrets
+          secret:
+            secretName: shiftbridge-secrets
+            items:
+              - key: postgres_password
+                path: postgres_password
+              - key: redis_password
+                path: redis_password
+        - name: tmp
+          emptyDir: {}

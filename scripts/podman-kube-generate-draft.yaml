@@ -1,0 +1,120 @@
+---
+# ==============================================================================
+# ShiftBridge Initial Migration Draft — Derived from `podman kube generate`
+# ==============================================================================
+# ORIGIN:
+#   Generated as a starting reference from the local rootless Podman stack
+#   (Project 2: PodForge) via `podman kube generate` before splitting and
+#   hardening the resources into production manifests under `manifests/`.
+#
+# DO NOT APPLY THIS FILE DIRECTLY TO OPENSHIFT.
+# Key adaptations performed when splitting into `manifests/`:
+#   1. Split monolithic Pod into independent Deployments + ClusterIP Services
+#      (`shiftbridge-postgres`, `shiftbridge-redis`, `shiftbridge-api`,
+#      `shiftbridge-nginx`) so each tier scales and rolls back independently.
+#   2. Adapted images & storage for OpenShift restricted-v2 SCC:
+#      - Replaced `docker.io/library/postgres:16-alpine` (requires root chown)
+#        with arbitrary-UID compatible `quay.io/sclorg/postgresql-16-c9s`.
+#      - Replaced local Podman named volumes with OpenShift PVC
+#        (`shiftbridge-postgres-data`, 1Gi) and `emptyDir` mounts for writable
+#        paths (`/tmp`, `/var/cache/nginx`, `/var/log/nginx`, `/data`).
+#      - Added `securityContext` (`runAsNonRoot: true`,
+#        `allowPrivilegeEscalation: false`, `capabilities.drop: ["ALL"]`,
+#        `seccompProfile: RuntimeDefault`) with NO hardcoded `runAsUser`.
+#   3. Externalized config & secrets into `ConfigMap` (`shiftbridge-config`)
+#      and `Secret` (`shiftbridge-secrets`, created via `oc create secret`).
+#   4. Replaced `hostPort` with OpenShift `Route` (`shiftbridge`, edge TLS)
+#      and added HTTP probes, resource requests/limits, and `HPA` (1-5 pods).
+# ==============================================================================
+apiVersion: v1
+kind: Pod
+metadata:
+  name: podforge-stack
+  labels:
+    app: podforge
+spec:
+  restartPolicy: Always
+  containers:
+    - name: podforge-postgres
+      image: docker.io/library/postgres:16-alpine
+      env:
+        - name: POSTGRES_USER
+          value: podforge
+        - name: POSTGRES_DB
+          value: podforge
+        - name: POSTGRES_PASSWORD_FILE
+          value: /run/secrets/postgres_password
+      ports:
+        - containerPort: 5432
+      volumeMounts:
+        - name: podforge-postgres-data-pvc
+          mountPath: /var/lib/postgresql/data
+        - name: postgres-password-secret
+          mountPath: /run/secrets/postgres_password
+          subPath: postgres_password
+          readOnly: true
+    - name: podforge-redis
+      image: docker.io/library/redis:7-alpine
+      args:
+        - sh
+        - -c
+        - >-
+          exec redis-server --appendonly yes
+          --requirepass "$(tr -d '\r\n' < /run/secrets/redis_password)"
+      ports:
+        - containerPort: 6379
+      volumeMounts:
+        - name: podforge-redis-data-pvc
+          mountPath: /data
+        - name: redis-password-secret
+          mountPath: /run/secrets/redis_password
+          subPath: redis_password
+          readOnly: true
+    - name: podforge-api
+      image: localhost/podforge-api:latest
+      env:
+        - name: POSTGRES_HOST
+          value: 127.0.0.1
+        - name: POSTGRES_PORT
+          value: "5432"
+        - name: POSTGRES_DB
+          value: podforge
+        - name: POSTGRES_USER
+          value: podforge
+        - name: POSTGRES_PASSWORD_FILE
+          value: /run/secrets/postgres_password
+        - name: REDIS_HOST
+          value: 127.0.0.1
+        - name: REDIS_PORT
+          value: "6379"
+        - name: REDIS_PASSWORD_FILE
+          value: /run/secrets/redis_password
+      ports:
+        - containerPort: 8000
+      volumeMounts:
+        - name: postgres-password-secret
+          mountPath: /run/secrets/postgres_password
+          subPath: postgres_password
+          readOnly: true
+        - name: redis-password-secret
+          mountPath: /run/secrets/redis_password
+          subPath: redis_password
+          readOnly: true
+    - name: podforge-nginx
+      image: localhost/podforge-nginx:latest
+      ports:
+        - containerPort: 8080
+          hostPort: 8080
+  volumes:
+    - name: podforge-postgres-data-pvc
+      persistentVolumeClaim:
+        claimName: podforge-postgres-data
+    - name: podforge-redis-data-pvc
+      persistentVolumeClaim:
+        claimName: podforge-redis-data
+    - name: postgres-password-secret
+      secret:
+        secretName: podforge-postgres-password
+    - name: redis-password-secret
+      secret:
+        secretName: podforge-redis-password

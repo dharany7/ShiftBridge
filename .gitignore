@@ -1,0 +1,37 @@
+# Runtime secrets and local env overrides (never commit)
+.secrets/
+.env
+.env.*
+!.env.example
+manifests/secret.yaml
+manifests/*-secret.yaml
+!manifests/secret.example.yaml
+kubeconfig
+.kube/
+*.pem
+*.key
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+.venv/
+venv/
+
+# Local container / Trivy scan exports
+*.tar
+*.tar.gz
+.trivy/
+trivy-results.*
+
+# OS / editor / temporary files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*.log
+*.tmp

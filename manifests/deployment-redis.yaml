@@ -1,0 +1,102 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shiftbridge-redis
+  labels:
+    app: shiftbridge-redis
+    app.kubernetes.io/name: shiftbridge-redis
+    app.kubernetes.io/component: cache
+    app.kubernetes.io/part-of: shiftbridge
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: shiftbridge-redis
+  template:
+    metadata:
+      labels:
+        app: shiftbridge-redis
+        app.kubernetes.io/name: shiftbridge-redis
+        app.kubernetes.io/component: cache
+        app.kubernetes.io/part-of: shiftbridge
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: shiftbridge-redis
+          image: quay.io/sclorg/redis-7-c9s:latest
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -c
+          args:
+            - >-
+              exec redis-server --bind 0.0.0.0 --port 6379 --appendonly yes
+              --dir /data
+              --requirepass "$(tr -d '\r\n' < /run/secrets/redis_password)"
+          ports:
+            - name: redis
+              containerPort: 6379
+              protocol: TCP
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+          volumeMounts:
+            - name: redis-data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+            - name: redis-secret
+              mountPath: /run/secrets
+              readOnly: true
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - >-
+                  REDISCLI_AUTH="$(tr -d '\r\n' < /run/secrets/redis_password)" &&
+                  export REDISCLI_AUTH &&
+                  test "$(redis-cli -h 127.0.0.1 -p 6379 ping)" = "PONG"
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - >-
+                  REDISCLI_AUTH="$(tr -d '\r\n' < /run/secrets/redis_password)" &&
+                  export REDISCLI_AUTH &&
+                  test "$(redis-cli -h 127.0.0.1 -p 6379 ping)" = "PONG"
+            initialDelaySeconds: 15
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 3
+      volumes:
+        - name: redis-data
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        - name: redis-secret
+          secret:
+            secretName: shiftbridge-secrets
+            items:
+              - key: redis_password
+                path: redis_password

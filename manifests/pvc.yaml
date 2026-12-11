@@ -1,0 +1,16 @@
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: shiftbridge-postgres-data
+  labels:
+    app: shiftbridge-postgres
+    app.kubernetes.io/name: shiftbridge-postgres-data
+    app.kubernetes.io/component: database
+    app.kubernetes.io/part-of: shiftbridge
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi

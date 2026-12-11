@@ -1,0 +1,19 @@
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shiftbridge-nginx
+  labels:
+    app: shiftbridge-nginx
+    app.kubernetes.io/name: shiftbridge-nginx
+    app.kubernetes.io/component: proxy
+    app.kubernetes.io/part-of: shiftbridge
+spec:
+  type: ClusterIP
+  selector:
+    app: shiftbridge-nginx
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+      protocol: TCP

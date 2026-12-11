@@ -1,0 +1,19 @@
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shiftbridge-config
+  labels:
+    app.kubernetes.io/name: shiftbridge-config
+    app.kubernetes.io/component: configuration
+    app.kubernetes.io/part-of: shiftbridge
+data:
+  SERVICE_NAME: shiftbridge-api
+  POSTGRES_HOST: shiftbridge-postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: shiftbridge
+  POSTGRES_USER: shiftbridge
+  POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+  REDIS_HOST: shiftbridge-redis
+  REDIS_PORT: "6379"
+  REDIS_PASSWORD_FILE: /run/secrets/redis_password

@@ -1,0 +1,106 @@
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shiftbridge-postgres
+  labels:
+    app: shiftbridge-postgres
+    app.kubernetes.io/name: shiftbridge-postgres
+    app.kubernetes.io/component: database
+    app.kubernetes.io/part-of: shiftbridge
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: shiftbridge-postgres
+  template:
+    metadata:
+      labels:
+        app: shiftbridge-postgres
+        app.kubernetes.io/name: shiftbridge-postgres
+        app.kubernetes.io/component: database
+        app.kubernetes.io/part-of: shiftbridge
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: shiftbridge-postgres
+          image: quay.io/sclorg/postgresql-16-c9s:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: postgres
+              containerPort: 5432
+              protocol: TCP
+          env:
+            - name: POSTGRESQL_USER
+              valueFrom:
+                configMapKeyRef:
+                  name: shiftbridge-config
+                  key: POSTGRES_USER
+            - name: POSTGRESQL_DATABASE
+              valueFrom:
+                configMapKeyRef:
+                  name: shiftbridge-config
+                  key: POSTGRES_DB
+            - name: POSTGRESQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: shiftbridge-secrets
+                  key: postgres_password
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - name: postgres-data
+              mountPath: /var/lib/pgsql/data
+            - name: postgres-run
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - >-
+                  pg_isready -h 127.0.0.1 -p 5432
+                  -U "${POSTGRESQL_USER}" -d "${POSTGRESQL_DATABASE}"
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - >-
+                  pg_isready -h 127.0.0.1 -p 5432
+                  -U "${POSTGRESQL_USER}" -d "${POSTGRESQL_DATABASE}"
+            initialDelaySeconds: 30
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 6
+      volumes:
+        - name: postgres-data
+          persistentVolumeClaim:
+            claimName: shiftbridge-postgres-data
+        - name: postgres-run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
